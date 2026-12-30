@@ -11,6 +11,7 @@ A Django-based Automatic License Plate Recognition (ALPR) and campus gate-loggin
   - Upload gate videos and process them in the background with live job status polling.
   - Car and bike plate detection using trained YOLO weights (`models/`).
   - Supports **PaddleOCR** (fast on CPU/GPU), **Qwen3-VL:2b** via Ollama (GPU), or **Auto** mode.
+  - To use Qwen3-VL OCR, install Ollama and run ollama pull qwen3-vl:2b
   - Configurable **parking zone polygon** (to ignore parked vehicles) and **gate crossing line** with cooldowns.
   - Saves reusable **camera profiles** with extracted preview frames, parking polygons, and gate lines.
   - Annotated output video streaming inside the web UI.
@@ -87,3 +88,8 @@ Personal data and media are excluded from this repository via `.gitignore`:
 - `data/db.sqlite3` (local database)
 - `data/owner_lookup.csv` (local owner records)
 - `data/uploads/`, `data/output/`, `data/plates/`, `data/previews/`, `data/camera_previews/` (videos, plate crops, and camera snapshots)
+
+## 👨‍💻 Author
+
+**Hiro Desai**  
+M.Sc.IT | Python | Machine Learning | Computer Vision
