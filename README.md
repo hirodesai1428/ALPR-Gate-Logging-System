@@ -89,7 +89,7 @@ Personal data and media are excluded from this repository via `.gitignore`:
 - `data/owner_lookup.csv` (local owner records)
 - `data/uploads/`, `data/output/`, `data/plates/`, `data/previews/`, `data/camera_previews/` (videos, plate crops, and camera snapshots)
 
-## 👨‍💻 Author
+## Author
 
 **Hiro Desai**  
 M.Sc.IT | Python | Machine Learning | Computer Vision
