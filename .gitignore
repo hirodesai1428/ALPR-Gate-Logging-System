@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# SQLite database & local personal data
+data/db.sqlite3
+data/db.sqlite3-journal
+data/owner_lookup.csv
+
+# Uploaded/generated videos, plate crops, and camera snapshots
+data/uploads/*
+!data/uploads/.gitkeep
+data/output/*
+!data/output/.gitkeep
+data/plates/*
+!data/plates/.gitkeep
+data/previews/*
+!data/previews/.gitkeep
+data/camera_previews/*
+!data/camera_previews/.gitkeep
+
+*.mp4
+*.avi
+*.mov
+*.mkv
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

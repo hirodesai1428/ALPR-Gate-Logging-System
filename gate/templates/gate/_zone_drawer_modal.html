@@ -1,0 +1,517 @@
+<!-- Reusable Interactive Frame-1 HTML5 Canvas Zone Drawer Modal -->
+<div id="zoneDrawerModal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(15,23,42,0.72); align-items:center; justify-content:center; padding:18px; overflow-y:auto;">
+  <div style="background:#fff; border-radius:14px; max-width:980px; width:100%; padding:20px 22px; box-shadow:0 20px 50px rgba(0,0,0,0.35); margin:auto;">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:12px; flex-wrap:wrap;">
+      <div>
+        <h2 id="zdModalTitle" style="margin:0; font-size:1.25rem;">Draw Parking Zone &amp; Gate Line</h2>
+        <p id="zdHint" style="margin:4px 0 0 0; font-size:0.84rem; color:#475569;"></p>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" id="zdCloseBtn">&times; Cancel</button>
+    </div>
+
+    <!-- Mode Radio Selector -->
+    <div style="display:flex; gap:16px; flex-wrap:wrap; align-items:center; margin-bottom:10px; padding:10px 12px; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:10px;">
+      <span style="font-size:0.84rem; font-weight:600; color:#334155;">Select Line to Add/Edit:</span>
+      <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; font-size:0.88rem; font-weight:600; color:#1e293b; margin:0;">
+        <input type="radio" name="zdEditMode" value="parking" id="zdModeParking" checked>
+        Add/Edit Parking Line
+      </label>
+      <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; font-size:0.88rem; font-weight:600; color:#1e293b; margin:0;">
+        <input type="radio" name="zdEditMode" value="entry" id="zdModeEntry">
+        Add/Edit Entry Line
+      </label>
+    </div>
+
+    <!-- Tool Bar -->
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; padding:10px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px;">
+      <div id="zdParkingTools" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <button type="button" class="btn btn-sm zd-tool-btn" data-tool="polygon" id="zdToolPolygon">|_ Polygon / L-Shape</button>
+        <button type="button" class="btn btn-sm zd-tool-btn" data-tool="line" id="zdToolLine">| Straight Line</button>
+        <button type="button" class="btn btn-primary btn-sm" id="zdClosePolyBtn" style="display:none;">Close Polygon</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="zdFlipSideBtn" style="display:none;">Flip Side</button>
+      </div>
+      <span id="zdEntryToolInfo" style="display:none; font-size:0.83rem; font-weight:500; color:#0e7490;">
+        &harr; Entry Line Mode: Click 2 points or drag existing endpoints
+      </span>
+      <span style="flex:1;"></span>
+      <button type="button" class="btn btn-secondary btn-sm" id="zdUndoBtn">Undo Point</button>
+      <button type="button" class="btn btn-danger btn-sm" id="zdClearBtn">Clear Parking Line</button>
+    </div>
+
+    <!-- Responsive Canvas -->
+    <div style="position:relative; width:100%; background:#0f172a; border-radius:10px; overflow:hidden; border:1px solid #cbd5e1; text-align:center;">
+      <canvas id="zdCanvas" style="display:block; width:100%; height:auto; max-height:62vh; cursor:crosshair; touch-action:none;"></canvas>
+    </div>
+
+    <!-- Legend & Save Row -->
+    <div style="display:flex; justify-content:space-between; align-items:flex-end; gap:14px; flex-wrap:wrap; margin-top:14px;">
+      <div style="display:flex; gap:14px; font-size:0.82rem; color:#475569; align-items:center; flex-wrap:wrap;">
+        <span><span style="display:inline-block;width:12px;height:12px;background:rgba(245,158,11,0.45);border:2px solid #f59e0b;border-radius:2px;vertical-align:middle;"></span> Parking Line / Zone</span>
+        <span><span style="display:inline-block;width:14px;height:3px;background:#06b6d4;vertical-align:middle;"></span> Entry Line (Top&rarr;Bottom = IN)</span>
+      </div>
+
+      <div style="display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap;">
+        <div class="form-group" style="margin:0;">
+          <label for="zdCameraName" id="zdCameraNameLabel" style="font-size:0.78rem;">Save Camera Name (Optional)</label>
+          <input type="text" id="zdCameraName" placeholder="e.g. Side Gate Camera" style="min-width:210px;">
+        </div>
+        <button type="button" class="btn btn-primary" id="zdSaveBtn">Save &amp; Start Processing</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function() {
+  const modal = document.getElementById("zoneDrawerModal");
+  const canvas = document.getElementById("zdCanvas");
+  const ctx = canvas.getContext("2d");
+  const hintEl = document.getElementById("zdHint");
+  const closePolyBtn = document.getElementById("zdClosePolyBtn");
+  const flipBtn = document.getElementById("zdFlipSideBtn");
+  const camNameInput = document.getElementById("zdCameraName");
+  const camNameLabel = document.getElementById("zdCameraNameLabel");
+  const saveBtn = document.getElementById("zdSaveBtn");
+  const titleEl = document.getElementById("zdModalTitle");
+  const modeParkingRadio = document.getElementById("zdModeParking");
+  const modeEntryRadio = document.getElementById("zdModeEntry");
+  const parkingToolsEl = document.getElementById("zdParkingTools");
+  const entryToolInfoEl = document.getElementById("zdEntryToolInfo");
+  const clearBtn = document.getElementById("zdClearBtn");
+
+  const state = {
+    img: null,
+    imgLoaded: false,
+    editMode: "parking",      // 'parking' | 'entry'
+    parkingSubTool: "polygon",// 'polygon' | 'line'
+    tool: "polygon",          // 'polygon' | 'line' | 'gateline'
+    polyPts: [],              // normalized [[x,y],...]
+    polyClosed: false,
+    linePts: [],              // 2 endpoints for straight divider line
+    lineSideSign: 1,
+    gatePts: [],              // 2 endpoints for gate line
+    dragging: null,           // { target: 'poly'|'gate', idx: number }
+    dragMoved: false,
+    onSave: null,
+    requireName: false,
+  };
+
+  function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+  function r4(v) { return Math.round(clamp01(v) * 10000) / 10000; }
+
+  function computeHalfPlanePolygon(p1, p2, sideSign) {
+    const x1 = p1[0], y1 = p1[1], x2 = p2[0], y2 = p2[1];
+    const dx = x2 - x1, dy = y2 - y1;
+    if (Math.hypot(dx, dy) < 1e-4) return [];
+    const f = (x, y) => dx * (y - y1) - dy * (x - x1);
+
+    const edges = [];
+    const addEdge = (x, y) => {
+      if (x >= -1e-4 && x <= 1.0001 && y >= -1e-4 && y <= 1.0001) {
+        const cx = clamp01(x), cy = clamp01(y);
+        if (!edges.some(e => Math.hypot(e[0] - cx, e[1] - cy) < 1e-3)) {
+          edges.push([r4(cx), r4(cy)]);
+        }
+      }
+    };
+    if (Math.abs(dx) > 1e-6) {
+      addEdge(0, y1 + (-x1 / dx) * dy);
+      addEdge(1, y1 + ((1 - x1) / dx) * dy);
+    }
+    if (Math.abs(dy) > 1e-6) {
+      addEdge(x1 + (-y1 / dy) * dx, 0);
+      addEdge(x1 + ((1 - y1) / dy) * dx, 1);
+    }
+    if (edges.length < 2) return [];
+    const pts = [edges[0], edges[1]];
+    const corners = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    for (const c of corners) {
+      if (f(c[0], c[1]) * sideSign >= -1e-6) {
+        if (!pts.some(p => Math.hypot(p[0] - c[0], p[1] - c[1]) < 1e-3)) {
+          pts.push([c[0], c[1]]);
+        }
+      }
+    }
+    if (pts.length < 3) return [];
+    const mx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+    const my = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+    pts.sort((a, b) => Math.atan2(a[1] - my, a[0] - mx) - Math.atan2(b[1] - my, b[0] - mx));
+    return pts;
+  }
+
+  function updateToolUI() {
+    const isEntry = state.editMode === "entry";
+    state.tool = isEntry ? "gateline" : state.parkingSubTool;
+    modeParkingRadio.checked = !isEntry;
+    modeEntryRadio.checked = isEntry;
+    parkingToolsEl.style.display = isEntry ? "none" : "flex";
+    entryToolInfoEl.style.display = isEntry ? "inline-flex" : "none";
+    clearBtn.textContent = isEntry ? "Clear Entry Line" : "Clear Parking Line";
+
+    document.querySelectorAll(".zd-tool-btn").forEach(btn => {
+      const active = btn.dataset.tool === state.parkingSubTool;
+      btn.className = "btn btn-sm zd-tool-btn " + (active ? "btn-primary" : "btn-secondary");
+    });
+    flipBtn.style.display = (!isEntry && state.tool === "line" && state.linePts.length === 2) ? "inline-flex" : "none";
+    closePolyBtn.style.display = (!isEntry && state.tool === "polygon" && !state.polyClosed && state.polyPts.length >= 3) ? "inline-flex" : "none";
+    if (isEntry) {
+      hintEl.textContent = "Entry Line: Click 2 points to draw the Entry Line (Top->Bottom = IN, Bottom->Top = OUT), or drag existing endpoints to edit.";
+    } else if (state.tool === "polygon") {
+      hintEl.textContent = "Parking Line (Polygon / L-Shape): Click 3+ points around parked vehicles. Click first point or double-click to close. Drag vertices to adjust.";
+    } else {
+      hintEl.textContent = state.linePts.length < 2
+        ? "Parking Line (Straight Line): Click 2 points to draw a divider line across the frame."
+        : "Click on the parking side of the line (or click 'Flip Side') to auto-close the parking zone.";
+    }
+  }
+
+  function draw() {
+    const W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    if (state.imgLoaded && state.img) {
+      ctx.drawImage(state.img, 0, 0, W, H);
+    } else {
+      ctx.fillStyle = "#1e293b";
+      ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = "rgba(148,163,184,0.22)";
+      ctx.lineWidth = 1;
+      for (let g = 0.2; g < 1.0; g += 0.2) {
+        ctx.beginPath(); ctx.moveTo(g * W, 0); ctx.lineTo(g * W, H); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, g * H); ctx.lineTo(W, g * H); ctx.stroke();
+      }
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "14px sans-serif";
+      ctx.fillText("Reference Canvas (No Frame 1 Preview Saved)", 16, 28);
+    }
+
+    // Draw Parking Polygon (amber)
+    if (state.polyPts.length > 0) {
+      ctx.save();
+      ctx.beginPath();
+      state.polyPts.forEach((p, idx) => {
+        const px = p[0] * W, py = p[1] * H;
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      if (state.polyClosed && state.polyPts.length >= 3) {
+        ctx.closePath();
+        ctx.fillStyle = "rgba(245, 158, 11, 0.28)";
+        ctx.fill();
+      }
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      state.polyPts.forEach((p, idx) => {
+        const px = p[0] * W, py = p[1] * H;
+        ctx.beginPath();
+        ctx.arc(px, py, idx === 0 && !state.polyClosed ? 7 : 5, 0, Math.PI * 2);
+        ctx.fillStyle = idx === 0 && !state.polyClosed ? "#fef3c7" : "#f59e0b";
+        ctx.fill();
+        ctx.strokeStyle = "#78350f";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    // Draw Straight Line preview if 1-2 points placed
+    if (state.tool === "line" && state.linePts.length > 0) {
+      ctx.save();
+      ctx.strokeStyle = "#fbbf24";
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 2.5;
+      if (state.linePts.length === 2) {
+        ctx.beginPath();
+        ctx.moveTo(state.linePts[0][0] * W, state.linePts[0][1] * H);
+        ctx.lineTo(state.linePts[1][0] * W, state.linePts[1][1] * H);
+        ctx.stroke();
+      }
+      state.linePts.forEach(p => {
+        ctx.beginPath();
+        ctx.arc(p[0] * W, p[1] * H, 6, 0, Math.PI * 2);
+        ctx.fillStyle = "#fbbf24";
+        ctx.fill();
+      });
+      ctx.restore();
+    }
+
+    // Draw Gate Line (cyan)
+    if (state.gatePts.length > 0) {
+      ctx.save();
+      if (state.gatePts.length === 2) {
+        const x1 = state.gatePts[0][0] * W, y1 = state.gatePts[0][1] * H;
+        const x2 = state.gatePts[1][0] * W, y2 = state.gatePts[1][1] * H;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.strokeStyle = "#06b6d4";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+        ctx.fillStyle = "#06b6d4";
+        ctx.font = "bold 12px sans-serif";
+        ctx.fillText("GATE LINE (IN ↓)", mx + 6, Math.max(16, my - 6));
+      }
+      state.gatePts.forEach(p => {
+        ctx.beginPath();
+        ctx.arc(p[0] * W, p[1] * H, 6, 0, Math.PI * 2);
+        ctx.fillStyle = "#22d3ee";
+        ctx.fill();
+        ctx.strokeStyle = "#0e7490";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+  }
+
+  function getNormPos(evt) {
+    const rect = canvas.getBoundingClientRect();
+    const x = (evt.clientX - rect.left) / rect.width;
+    const y = (evt.clientY - rect.top) / rect.height;
+    return [r4(x), r4(y)];
+  }
+
+  function hitTestVertex(nx, ny, pts, isTouch) {
+    const W = canvas.width, H = canvas.height;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = W / rect.width, scaleY = H / rect.height;
+    const radius = isTouch ? 20 : 11;
+    for (let i = 0; i < pts.length; i++) {
+      const dx = (pts[i][0] - nx) * W / scaleX;
+      const dy = (pts[i][1] - ny) * H / scaleY;
+      if (Math.hypot(dx, dy) <= radius) return i;
+    }
+    return -1;
+  }
+
+  let suppressNextClick = false;
+
+  canvas.addEventListener("pointerdown", (e) => {
+    const [nx, ny] = getNormPos(e);
+    const isTouch = e.pointerType === "touch";
+    state.dragMoved = false;
+    suppressNextClick = false;
+    if (state.tool === "polygon" && state.polyPts.length > 0) {
+      const idx = hitTestVertex(nx, ny, state.polyPts, isTouch);
+      if (idx >= 0 && (state.polyClosed || idx > 0)) {
+        state.dragging = { target: "poly", idx };
+        if (canvas.setPointerCapture) canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
+    if (state.tool === "gateline" && state.gatePts.length > 0) {
+      const idx = hitTestVertex(nx, ny, state.gatePts, isTouch);
+      if (idx >= 0) {
+        state.dragging = { target: "gate", idx };
+        if (canvas.setPointerCapture) canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (!state.dragging) return;
+    state.dragMoved = true;
+    suppressNextClick = true;
+    const [nx, ny] = getNormPos(e);
+    if (state.dragging.target === "poly") {
+      state.polyPts[state.dragging.idx] = [nx, ny];
+    } else if (state.dragging.target === "gate") {
+      state.gatePts[state.dragging.idx] = [nx, ny];
+    }
+    draw();
+  });
+
+  function endDrag() {
+    state.dragging = null;
+  }
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+
+  canvas.addEventListener("click", (e) => {
+    if (suppressNextClick || state.dragMoved) {
+      suppressNextClick = false;
+      state.dragMoved = false;
+      return;
+    }
+    const [nx, ny] = getNormPos(e);
+    const isTouch = e.pointerType === "touch";
+
+    if (state.tool === "polygon") {
+      if (state.polyClosed) {
+        return;
+      }
+      if (state.polyPts.length >= 3 && hitTestVertex(nx, ny, [state.polyPts[0]], isTouch) === 0) {
+        state.polyClosed = true;
+        updateToolUI();
+        draw();
+        return;
+      }
+      state.polyPts.push([nx, ny]);
+      updateToolUI();
+      draw();
+    } else if (state.tool === "line") {
+      if (state.linePts.length < 2) {
+        state.linePts.push([nx, ny]);
+        if (state.linePts.length === 2) {
+          state.polyPts = computeHalfPlanePolygon(state.linePts[0], state.linePts[1], state.lineSideSign);
+          state.polyClosed = state.polyPts.length >= 3;
+        }
+        updateToolUI();
+        draw();
+      } else {
+        const p1 = state.linePts[0], p2 = state.linePts[1];
+        const fval = (p2[0] - p1[0]) * (ny - p1[1]) - (p2[1] - p1[1]) * (nx - p1[0]);
+        state.lineSideSign = fval >= 0 ? 1 : -1;
+        state.polyPts = computeHalfPlanePolygon(p1, p2, state.lineSideSign);
+        state.polyClosed = state.polyPts.length >= 3;
+        draw();
+      }
+    } else if (state.tool === "gateline") {
+      if (state.gatePts.length >= 2) state.gatePts = [];
+      state.gatePts.push([nx, ny]);
+      draw();
+    }
+  });
+
+  canvas.addEventListener("dblclick", () => {
+    if (state.tool === "polygon" && state.polyPts.length >= 3 && !state.polyClosed) {
+      state.polyClosed = true;
+      updateToolUI();
+      draw();
+    }
+  });
+
+  closePolyBtn.addEventListener("click", () => {
+    if (state.polyPts.length >= 3) {
+      state.polyClosed = true;
+      updateToolUI();
+      draw();
+    }
+  });
+
+  document.querySelectorAll(".zd-tool-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.editMode = "parking";
+      state.parkingSubTool = btn.dataset.tool;
+      updateToolUI();
+      draw();
+    });
+  });
+
+  document.querySelectorAll('input[name="zdEditMode"]').forEach(radio => {
+    radio.addEventListener("change", () => {
+      state.editMode = radio.value === "entry" ? "entry" : "parking";
+      updateToolUI();
+      draw();
+    });
+  });
+
+  flipBtn.addEventListener("click", () => {
+    if (state.linePts.length === 2) {
+      state.lineSideSign *= -1;
+      state.polyPts = computeHalfPlanePolygon(state.linePts[0], state.linePts[1], state.lineSideSign);
+      state.polyClosed = state.polyPts.length >= 3;
+      draw();
+    }
+  });
+
+  document.getElementById("zdUndoBtn").addEventListener("click", () => {
+    if (state.tool === "polygon") {
+      if (state.polyClosed) { state.polyClosed = false; }
+      else { state.polyPts.pop(); }
+    } else if (state.tool === "line") {
+      state.linePts.pop();
+      state.polyPts = [];
+      state.polyClosed = false;
+      updateToolUI();
+    } else {
+      state.gatePts.pop();
+    }
+    draw();
+  });
+
+  document.getElementById("zdClearBtn").addEventListener("click", () => {
+    if (state.tool === "gateline") {
+      state.gatePts = [];
+    } else {
+      state.polyPts = [];
+      state.polyClosed = false;
+      state.linePts = [];
+      updateToolUI();
+    }
+    draw();
+  });
+
+  document.getElementById("zdCloseBtn").addEventListener("click", () => {
+    modal.style.display = "none";
+  });
+
+  saveBtn.addEventListener("click", () => {
+    const camName = camNameInput.value.trim();
+    if (state.requireName && !camName) {
+      alert("Please enter a Camera Name.");
+      camNameInput.focus();
+      return;
+    }
+    const finalPoly = (state.polyPts.length >= 3) ? state.polyPts.slice() : null;
+    const finalLine = (state.gatePts.length === 2) ? state.gatePts.slice() : null;
+    if (typeof state.onSave === "function") {
+      state.onSave({
+        parking_polygon: finalPoly,
+        gate_line: finalLine,
+        camera_name: camName,
+      });
+    }
+  });
+
+  window.openZoneDrawer = function(opts) {
+    titleEl.textContent = opts.title || "Draw Parking Zone & Gate Line";
+    saveBtn.textContent = opts.saveLabel || "Save & Start Processing";
+    camNameLabel.textContent = opts.requireName ? "Camera Name *" : "Save Camera Name (Optional)";
+    camNameInput.value = opts.cameraName || "";
+    state.requireName = Boolean(opts.requireName);
+    state.onSave = opts.onSave;
+
+    state.editMode = "parking";
+    state.parkingSubTool = "polygon";
+    state.tool = "polygon";
+    state.polyPts = Array.isArray(opts.parkingPolygon) ? opts.parkingPolygon.map(p => [r4(p[0]), r4(p[1])]) : [];
+    state.polyClosed = state.polyPts.length >= 3;
+    state.linePts = [];
+    state.lineSideSign = 1;
+    state.gatePts = Array.isArray(opts.gateLine) ? opts.gateLine.map(p => [r4(p[0]), r4(p[1])]) : [];
+
+    state.imgLoaded = false;
+    state.img = null;
+    canvas.width = 960;
+    canvas.height = 540;
+
+    modal.style.display = "flex";
+    updateToolUI();
+
+    if (opts.frameUrl) {
+      const img = new Image();
+      img.onload = function() {
+        state.img = img;
+        state.imgLoaded = true;
+        const maxW = 960;
+        const ratio = img.naturalHeight / Math.max(1, img.naturalWidth);
+        canvas.width = Math.min(maxW, img.naturalWidth || maxW);
+        canvas.height = Math.round(canvas.width * ratio);
+        draw();
+      };
+      img.onerror = function() { draw(); };
+      img.src = opts.frameUrl + (opts.frameUrl.includes("?") ? "&" : "?") + "t=" + Date.now();
+    } else {
+      draw();
+    }
+  };
+
+  window.closeZoneDrawer = function() {
+    modal.style.display = "none";
+  };
+})();
+</script>

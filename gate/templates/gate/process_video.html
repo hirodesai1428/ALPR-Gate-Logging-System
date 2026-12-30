@@ -1,0 +1,495 @@
+{% extends "gate/base.html" %}
+{% block title %}Process CCTV Video — College Gate ALPR{% endblock %}
+
+{% block content %}
+<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+  <div>
+    <h1>Process CCTV Video</h1>
+    <p class="subtitle">Upload gate CCTV footage, choose Qwen2.5-VL or PaddleOCR, and review annotated video &amp;
+      alerts.</p>
+  </div>
+  <form id="resetJobForm" method="post" action="{% url 'reset_job' %}"
+    style="{% if not latest_job or latest_job.status != 'done' %}display:none;{% endif %}">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-secondary">+ Process Another Video</button>
+  </form>
+</div>
+
+{% if not car_ok %}
+<div class="card">
+  <div class="alert-box alert-warning">Car plate YOLO model (.pt) is not configured yet.</div>
+  <a href="{% url 'settings' %}" class="btn btn-primary">Open Settings to Configure Models &rarr;</a>
+</div>
+{% else %}
+
+<!-- Upload & OCR Selector Card -->
+<div class="card" id="uploadCard" {% if latest_job %}style="display:none;" {% endif %}>
+  <form id="uploadForm" enctype="multipart/form-data">
+    {% csrf_token %}
+    <div class="form-grid">
+      <div class="form-group">
+        <label for="video_file">Upload CCTV Video (.mp4, .avi, .mov)</label>
+        <input type="file" id="video_file" name="video_file" accept=".mp4,.avi,.mov,.mkv,.m4v" required>
+      </div>
+      <div class="form-group">
+        <label for="ocr_engine">OCR Engine Selection</label>
+        <select id="ocr_engine" name="ocr_engine">
+          {% for val, label in ocr_choices %}
+          <option value="{{ val }}" {% if cfg.ocr_engine == val %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="camera_profile">Camera Profile (Parking Zone)</label>
+        <select id="camera_profile" name="camera_profile">
+          <option value="auto" {% if cfg.ask_zone_on_upload %}selected{% endif %}>Auto / Ask on Upload</option>
+          <option value="none" {% if not cfg.ask_zone_on_upload %}selected{% endif %}>None (Full Frame — No Parking
+            Zone)</option>
+          {% for cam in cameras %}
+          <option value="{{ cam.id }}">{{ cam.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="video_start_time">CCTV Start Time (HH:MM:SS)</label>
+        <input type="time" id="video_start_time" name="video_start_time" step="1" value="10:00:00" required>
+      </div>
+      <div class="form-group">
+        <label for="video_end_time">CCTV End Time (HH:MM:SS)</label>
+        <input type="time" id="video_end_time" name="video_end_time" step="1" value="11:00:00">
+      </div>
+    </div>
+    <p style="font-size:0.82rem; color:var(--muted); margin:-4px 0 12px 0;">
+      Max upload size: <strong>2 GB</strong>. Example: If CCTV Start Time is <strong>10:00:00</strong> and a vehicle is
+      detected at <strong>02:00</strong> in the video, its entry logs at <strong>10:02:00</strong>.
+    </p>
+
+    <details style="margin: 12px 0 18px 0;">
+      <summary style="cursor:pointer; font-weight:600; color:var(--primary-dark); font-size:0.9rem;">
+        Advanced Processing Settings
+      </summary>
+      <div class="form-grid" style="margin-top:12px;">
+        <div class="form-group">
+          <label>Detection Confidence (0.05 – 0.95)</label>
+          <input type="number" step="0.05" min="0.05" max="0.95" name="confidence" value="{{ cfg.confidence }}">
+        </div>
+        <div class="form-group">
+          <label>YOLO Resolution (imgsz)</label>
+          <select name="imgsz">
+            <option value="640" {% if cfg.imgsz == 640 %}selected{% endif %}>640 (Fastest)</option>
+            <option value="1024" {% if cfg.imgsz == 1024 %}selected{% endif %}>1024 (Balanced)</option>
+            <option value="1280" {% if cfg.imgsz == 1280 %}selected{% endif %}>1280 (Best for Bikes)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Frame Skip (1 of every N frames)</label>
+          <input type="number" min="1" max="10" name="frame_skip" value="{{ cfg.frame_skip }}">
+        </div>
+        <div class="form-group">
+          <label>OCR Every N Plate Detections</label>
+          <input type="number" min="1" max="10" name="ocr_every_n_frames" value="{{ cfg.ocr_every_n_frames }}">
+        </div>
+        <div class="form-group">
+          <label>Min Repeat Gap (seconds)</label>
+          <input type="number" min="1" max="30" name="min_plate_repeat_gap_sec"
+            value="{{ cfg.min_plate_repeat_gap_sec }}">
+        </div>
+      </div>
+    </details>
+
+    <button type="submit" class="btn btn-primary" id="startBtn">Start Processing</button>
+  </form>
+</div>
+
+<!-- "Want to draw a Parking Zone?" Prompt Card -->
+<div class="card" id="zonePromptCard" style="display:none;">
+  <h2 style="margin-bottom:6px;">Want to draw a Parking Zone for this video?</h2>
+  <p style="font-size:0.88rem; color:var(--muted); margin-bottom:14px;">
+    Mark parked vehicles (left bay / side area) on Frame 1 so stationary scooters/bikes are ignored during ANPR
+    processing.
+  </p>
+  <div
+    style="margin-bottom:14px; text-align:center; background:#0f172a; border-radius:10px; overflow:hidden; border:1px solid var(--border);">
+    <img id="promptFramePreview" src="" alt="Frame 1 Preview"
+      style="max-width:100%; max-height:360px; display:inline-block;">
+  </div>
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+    <label style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; font-size:0.88rem;">
+      <input type="checkbox" id="dontAskAgainChk" style="width:16px; height:16px;">
+      Don't ask me again
+    </label>
+    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+      <button type="button" class="btn btn-secondary" id="skipZoneBtn">No, Skip for This Video</button>
+      <button type="button" class="btn btn-primary" id="yesDrawZoneBtn">Yes, Draw Zone</button>
+    </div>
+  </div>
+</div>
+
+<!-- Live Progress Card -->
+<div class="card" id="progressCard" style="display:none;">
+  <h2 id="progressTitle">Processing Video…</h2>
+  <div style="background:#e2e8f0; border-radius:999px; height:14px; overflow:hidden; margin:12px 0;">
+    <div id="progressBar" style="background:var(--primary); height:100%; width:4%; transition:width 0.3s;"></div>
+  </div>
+  <p id="progressMsg" style="font-size:0.9rem; color:var(--muted); margin-bottom:14px;">Initializing…</p>
+  <img id="livePreview" src="" alt="Live Preview"
+    style="display:none; max-width:100%; border-radius:10px; border:1px solid var(--border);">
+</div>
+
+<!-- Persistent Results Section -->
+<div id="resultsSection" style="display:none;">
+  <div id="summaryBanner" class="alert-box alert-success"></div>
+
+  <!-- Single Deduplicated Blacklist Alert Box -->
+  <div id="blacklistAlertBox" class="alert-box alert-danger" style="display:none;"></div>
+
+  <div class="card">
+    <h2>Detection Results</h2>
+    <div class="table-wrap table-scroll-15">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Time</th>
+            <th>Plate</th>
+            <th>Type</th>
+            <th>Direction</th>
+            <th>Stay</th>
+            <th>Owner</th>
+            <th>Category</th>
+            <th>OCR Status</th>
+            <th>Reads</th>
+          </tr>
+        </thead>
+        <tbody id="resultsTableBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Playable H.264 Annotated Video (fixes 00:00 duration bug) -->
+  <div class="card" id="videoCard" style="display:none;">
+    <h2>Annotated Video</h2>
+    <video id="annotatedPlayer" controls preload="metadata" playsinline
+      style="width:100%; max-height:520px; border-radius:10px; background:#000; margin-bottom:14px;">
+    </video>
+    <div>
+      <a id="downloadVideoBtn" href="#" class="btn btn-primary">Download Annotated Video (.mp4)</a>
+    </div>
+  </div>
+
+  <!-- Plate Crops Gallery -->
+  <div class="card" id="cropsCard" style="display:none;">
+    <h2>Detected Plate Crops</h2>
+    <div id="cropsGrid" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:12px;">
+    </div>
+  </div>
+</div>
+
+{% endif %}
+{% include "gate/_zone_drawer_modal.html" %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  const initialJob = JSON.parse("{{ latest_job_json|escapejs }}");
+  let pollTimer = null;
+  let pendingStage = null;
+
+  function getCsrfToken() {
+    const inp = document.querySelector("[name=csrfmiddlewaretoken]");
+    return inp ? inp.value : "";
+  }
+
+  async function submitConfirmedZone(payload) {
+    const res = await fetch("{% url 'confirm_upload_zone' %}", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRFToken": getCsrfToken(),
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      alert(data.error || "Failed to start processing.");
+      return;
+    }
+    document.getElementById("zonePromptCard").style.display = "none";
+    if (window.closeZoneDrawer) window.closeZoneDrawer();
+    document.getElementById("progressCard").style.display = "block";
+    startPolling(data.job_id);
+  }
+
+  function _statusBadge(status, engine, conf) {
+    const tip = `Engine: ${engine || '—'} | Conf: ${conf || 0}`;
+    if (status === 'RECOGNIZED')
+      return `<span class="pill pill-ok" title="${tip}">✓ OK</span>`;
+    if (status === 'LOW_CONFIDENCE')
+      return `<span class="pill" style="background:#fef3c7;color:#92400e;" title="${tip}">~ Low</span>`;
+    if (status === 'OCR_FAILED')
+      return `<span class="pill" style="background:#fee2e2;color:#991b1b;" title="OCR could not read plate">✗ Failed</span>`;
+    return `<span class="pill" style="background:#e0e7ff;color:#3730a3;">? Pending</span>`;
+  }
+
+  function renderJob(job) {
+    if (!job) return;
+    document.getElementById("uploadCard").style.display = "none";
+
+    const resetForm = document.getElementById("resetJobForm");
+    if (job.status === "loading" || job.status === "processing") {
+      if (resetForm) resetForm.style.display = "none";
+      document.getElementById("progressCard").style.display = "block";
+      document.getElementById("resultsSection").style.display = "none";
+      document.getElementById("progressTitle").textContent = "Processing: " + job.video_name;
+      document.getElementById("progressBar").style.width = (job.progress || 5) + "%";
+      document.getElementById("progressMsg").textContent = job.message + " (" + (job.progress || 0) + "%)";
+      if (job.preview_url) {
+        const img = document.getElementById("livePreview");
+        img.src = job.preview_url;
+        img.style.display = "block";
+      }
+      return;
+    }
+
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    document.getElementById("progressCard").style.display = "none";
+
+    if (job.status === "error") {
+      if (resetForm) resetForm.style.display = "none";
+      document.getElementById("uploadCard").style.display = "block";
+      const btn = document.getElementById("startBtn");
+      if (btn) { btn.disabled = false; btn.textContent = "Start Processing"; }
+      alert("Processing failed: " + (job.error || job.message));
+      return;
+    }
+
+    if (job.status === "done") {
+      if (resetForm) resetForm.style.display = "block";
+      document.getElementById("resultsSection").style.display = "block";
+      const entries = job.entries || [];
+      const banner = document.getElementById("summaryBanner");
+      if (entries.length > 0) {
+        banner.className = "alert-box alert-success";
+        const rec = job.recognized_count || 0;
+        const low = job.low_confidence_count || 0;
+        const fail = job.ocr_failed_count || 0;
+        banner.innerHTML =
+          `<strong>${job.video_name}</strong> — ${job.raw_count} raw reads merged into ` +
+          `<strong>${entries.length} unique gate entries</strong>. ` +
+          `OCR: <span style="color:#15803d">✓ ${rec} recognized</span>` +
+          (low ? ` &bull; <span style="color:#92400e">~ ${low} low-confidence</span>` : "") +
+          (fail ? ` &bull; <span style="color:#991b1b">✗ ${fail} OCR failed</span>` : "");
+      } else {
+        banner.className = "alert-box alert-warning";
+        banner.textContent = "Processing completed — no readable plates were detected in this video.";
+      }
+
+      // Single deduplicated blacklist alerts (1 entry per blacklisted vehicle)
+      const alerts = job.blacklist_alerts || [];
+      const alertBox = document.getElementById("blacklistAlertBox");
+      if (alerts.length > 0) {
+        alertBox.style.display = "block";
+        const items = alerts.map(a =>
+          `<span class="plate-code" style="background:#fecdd3;color:#881337;margin-left:6px;">${a.plate}</span> (${a.owner_name} — first seen at ${a.time})`
+        ).join(" &bull; ");
+        alertBox.innerHTML = `<strong>BLACKLISTED VEHICLE ALERT:</strong> ${items}`;
+      } else {
+        alertBox.style.display = "none";
+      }
+
+      // Table rows
+      const tbody = document.getElementById("resultsTableBody");
+      tbody.innerHTML = "";
+      entries.forEach(e => {
+        const tr = document.createElement("tr");
+        if (e.category === "Blacklisted") tr.className = "row-blacklisted";
+        const dirPill = e.direction === "IN"
+          ? `<span class="pill pill-ok">IN</span>`
+          : `<span class="pill pill-info">OUT</span>`;
+        tr.innerHTML = `
+          <td>#${e.id}</td>
+          <td>${e.time}</td>
+          <td><span class="plate-code">${e.plate}</span></td>
+          <td>${e.vehicle_type}</td>
+          <td>${dirPill}</td>
+          <td>${e.stay_duration}</td>
+          <td>${e.owner_name}</td>
+          <td>${e.category}</td>
+          <td>${_statusBadge(e.processing_status, e.ocr_engine_used, e.ocr_confidence)}</td>
+          <td>${e.reads_merged}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      // Streamable H.264 video via HTTP Range endpoint
+      if (job.annotated_video_name) {
+        const videoUrl = "/video/" + encodeURIComponent(job.annotated_video_name);
+        const player = document.getElementById("annotatedPlayer");
+        player.src = videoUrl;
+        player.load();
+        document.getElementById("downloadVideoBtn").href = videoUrl + "?download=1";
+        document.getElementById("videoCard").style.display = "block";
+      }
+
+      // Plate crops
+      const crops = job.plate_crops || [];
+      if (crops.length > 0) {
+        const grid = document.getElementById("cropsGrid");
+        grid.innerHTML = "";
+        crops.forEach(c => {
+          const div = document.createElement("div");
+          div.style.cssText = "border:1px solid var(--border); border-radius:10px; padding:8px; text-align:center;";
+          div.innerHTML = `
+            <img src="/media/${c.crop_rel_path}" style="width:100%; height:90px; object-fit:contain; border-radius:6px; background:#f8fafc;">
+            <div style="margin-top:6px; font-size:0.82rem; font-weight:700;">${c.plate}</div>
+            <div style="font-size:0.75rem; color:var(--muted);">${c.category}</div>
+          `;
+          grid.appendChild(div);
+        });
+        document.getElementById("cropsCard").style.display = "block";
+      }
+    }
+  }
+
+  function startPolling(jobId) {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/job/${jobId}/`);
+        if (res.ok) {
+          const data = await res.json();
+          renderJob(data);
+        }
+      } catch (err) {
+        console.error("Polling error:", err);
+      }
+    }, 1000);
+  }
+
+  // Auto-calculate CCTV End Time from uploaded video duration + Start Time, and enforce 2 GB limit
+  (function () {
+    const fileInput = document.getElementById("video_file");
+    const startInput = document.getElementById("video_start_time");
+    const endInput = document.getElementById("video_end_time");
+    let videoDurationSec = 0;
+
+    function formatHMS(totalSec) {
+      const s = Math.max(0, Math.round(totalSec)) % 86400;
+      const hh = String(Math.floor(s / 3600)).padStart(2, "0");
+      const mm = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+      const ss = String(s % 60).padStart(2, "0");
+      return `${hh}:${mm}:${ss}`;
+    }
+
+    function syncEndTime() {
+      if (!videoDurationSec || !startInput || !startInput.value || !endInput) return;
+      const parts = startInput.value.split(":").map(Number);
+      const startSec = (parts[0] || 0) * 3600 + (parts[1] || 0) * 60 + (parts[2] || 0);
+      endInput.value = formatHMS(startSec + videoDurationSec);
+    }
+
+    if (fileInput) {
+      fileInput.addEventListener("change", function () {
+        const file = this.files && this.files[0];
+        if (!file) return;
+        if (file.size > 2 * 1024 * 1024 * 1024) {
+          alert("Selected video exceeds the 2 GB maximum upload limit.");
+          this.value = "";
+          return;
+        }
+        const probe = document.createElement("video");
+        probe.preload = "metadata";
+        probe.onloadedmetadata = function () {
+          window.URL.revokeObjectURL(probe.src);
+          videoDurationSec = probe.duration || 0;
+          syncEndTime();
+        };
+        probe.src = URL.createObjectURL(file);
+      });
+    }
+    if (startInput) {
+      startInput.addEventListener("change", syncEndTime);
+    }
+  })();
+
+  const form = document.getElementById("uploadForm");
+  if (form) {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("startBtn");
+      btn.disabled = true;
+      btn.textContent = "Uploading video…";
+
+      const fd = new FormData(form);
+      try {
+        const res = await fetch("{% url 'start_processing' %}", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          alert(data.error || "Upload failed");
+          btn.disabled = false;
+          btn.textContent = "Start Processing";
+          return;
+        }
+        document.getElementById("uploadCard").style.display = "none";
+        if (data.status === "needs_zone_prompt") {
+          pendingStage = data;
+          document.getElementById("promptFramePreview").src = data.frame1_url;
+          document.getElementById("dontAskAgainChk").checked = false;
+          document.getElementById("zonePromptCard").style.display = "block";
+        } else {
+          document.getElementById("progressCard").style.display = "block";
+          startPolling(data.job_id);
+        }
+      } catch (err) {
+        alert("Upload failed: " + err);
+        btn.disabled = false;
+        btn.textContent = "Start Processing";
+      }
+    });
+  }
+
+  const skipBtn = document.getElementById("skipZoneBtn");
+  if (skipBtn) {
+    skipBtn.addEventListener("click", () => {
+      if (!pendingStage) return;
+      submitConfirmedZone({
+        staging_id: pendingStage.staging_id,
+        action: "skip",
+        dont_ask_again: document.getElementById("dontAskAgainChk").checked,
+      });
+    });
+  }
+
+  const yesDrawBtn = document.getElementById("yesDrawBtn") || document.getElementById("yesDrawZoneBtn");
+  if (yesDrawBtn) {
+    yesDrawBtn.addEventListener("click", () => {
+      if (!pendingStage) return;
+      window.openZoneDrawer({
+        title: "Draw Parking Zone & Gate Line — " + pendingStage.video_name,
+        saveLabel: "Save & Start Processing",
+        requireName: false,
+        frameUrl: pendingStage.frame1_url,
+        parkingPolygon: [],
+        gateLine: [],
+        onSave: (drawn) => {
+          submitConfirmedZone({
+            staging_id: pendingStage.staging_id,
+            action: "draw_save",
+            dont_ask_again: document.getElementById("dontAskAgainChk").checked,
+            parking_polygon: drawn.parking_polygon,
+            gate_line: drawn.gate_line,
+            save_camera_name: drawn.camera_name,
+          });
+        },
+      });
+    });
+  }
+
+  if (initialJob) {
+    renderJob(initialJob);
+    if (initialJob.status === "loading" || initialJob.status === "processing") {
+      startPolling(initialJob.job_id);
+    }
+  }
+</script>
+{% endblock %}

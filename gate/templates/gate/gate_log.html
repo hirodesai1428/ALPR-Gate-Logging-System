@@ -1,0 +1,140 @@
+{% extends "gate/base.html" %}
+{% block title %}Gate Entry Log — College Gate ALPR{% endblock %}
+
+{% block content %}
+<h1>Gate Entry Log</h1>
+<p class="subtitle">Permanent SQLite log of every vehicle entering or exiting the gate. Verify cropped plates and fix OCR typos below.</p>
+
+<div class="card">
+  <form method="get" class="form-grid" style="align-items:end;">
+    <div class="form-group">
+      <label>Category</label>
+      <select name="category">
+        {% for opt in "All,Registered,Visitor,Blacklisted"|cut:" "|make_list %}{% endfor %}
+        <option value="All" {% if cat_filter == "All" %}selected{% endif %}>All</option>
+        <option value="Registered" {% if cat_filter == "Registered" %}selected{% endif %}>Registered</option>
+        <option value="Visitor" {% if cat_filter == "Visitor" %}selected{% endif %}>Visitor</option>
+        <option value="Blacklisted" {% if cat_filter == "Blacklisted" %}selected{% endif %}>Blacklisted</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label>Vehicle Type</label>
+      <select name="vehicle_type">
+        <option value="All" {% if vt_filter == "All" %}selected{% endif %}>All</option>
+        <option value="Car" {% if vt_filter == "Car" %}selected{% endif %}>Car</option>
+        <option value="EV-Car" {% if vt_filter == "EV-Car" %}selected{% endif %}>EV-Car</option>
+        <option value="Bike" {% if vt_filter == "Bike" %}selected{% endif %}>Bike</option>
+        <option value="EV-Bike" {% if vt_filter == "EV-Bike" %}selected{% endif %}>EV-Bike</option>
+        <option value="Scooter" {% if vt_filter == "Scooter" %}selected{% endif %}>Scooter</option>
+        <option value="Rikshaw" {% if vt_filter == "Rikshaw" %}selected{% endif %}>Rikshaw</option>
+        <option value="E-Rikshaw" {% if vt_filter == "E-Rikshaw" %}selected{% endif %}>E-Rikshaw</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label>Direction</label>
+      <select name="direction">
+        <option value="All" {% if dir_filter == "All" %}selected{% endif %}>All</option>
+        <option value="IN" {% if dir_filter == "IN" %}selected{% endif %}>IN</option>
+        <option value="OUT" {% if dir_filter == "OUT" %}selected{% endif %}>OUT</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label>Date</label>
+      <select name="date">
+        <option value="All">All</option>
+        {% for d in dates %}
+          <option value="{{ d }}" {% if date_filter == d %}selected{% endif %}>{{ d }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="form-group">
+      <label>Search Plate / Owner</label>
+      <input type="text" name="q" value="{{ search }}" placeholder="e.g. GJ01...">
+    </div>
+    <div class="form-group">
+      <button type="submit" class="btn btn-primary" style="width:fit-content; height:40px; white-space:nowrap;">Filter</button>
+    </div>
+  </form>
+</div>
+
+{% if entries %}
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:10px;">
+      <strong>{{ entries|length }} entries shown</strong>
+      <div style="display:flex; gap:10px;">
+        <a href="?category={{ cat_filter }}&vehicle_type={{ vt_filter }}&direction={{ dir_filter }}&date={{ date_filter }}&q={{ search }}&export=csv"
+           class="btn btn-secondary btn-sm">Export Filtered CSV</a>
+        <form method="post" action="{% url 'clear_gate_log' %}" onsubmit="return confirm('Clear ALL gate entries permanently?');">
+          {% csrf_token %}
+          <button type="submit" class="btn btn-danger btn-sm">Clear Entire Log</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="table-wrap table-scroll-15">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th><th>Crop</th><th>Date &amp; Time</th><th>Plate</th><th>Type</th>
+            <th>Dir</th><th>Stay</th><th>Owner</th><th>Category</th><th>OCR Status</th><th>Fix Typo / Delete</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for e in entries %}
+          <tr class="{% if e.category == 'Blacklisted' %}row-blacklisted{% endif %}">
+            <td>#{{ e.id }}</td>
+            <td>
+              {% if e.crop_rel_path %}
+                <img src="/media/{{ e.crop_rel_path }}" alt="{{ e.plate }}" onerror="this.style.display='none'" style="height:36px; border-radius:4px; border:1px solid var(--border);">
+              {% else %}
+                <span style="color:var(--muted); font-size:0.75rem;">—</span>
+              {% endif %}
+            </td>
+            <td>{{ e.date }}<br><span style="color:var(--muted);">{{ e.time }}</span></td>
+            <td><span class="plate-code">{{ e.plate }}</span></td>
+            <td>{{ e.vehicle_type }}</td>
+            <td>
+              {% if e.direction == 'IN' %}
+                <span class="pill pill-ok">IN</span>
+              {% else %}
+                <span class="pill pill-info">OUT</span>
+              {% endif %}
+            </td>
+            <td>{{ e.stay_duration }}</td>
+            <td>{{ e.owner_name }}</td>
+            <td>{{ e.category }}</td>
+            <td>
+              {% if e.processing_status == 'RECOGNIZED' %}
+                <span class="pill pill-ok" title="Engine: {{ e.ocr_engine_used }} | Conf: {{ e.ocr_confidence }}">✓ OK</span>
+              {% elif e.processing_status == 'LOW_CONFIDENCE' %}
+                <span class="pill" style="background:#fef3c7;color:#92400e;" title="Engine: {{ e.ocr_engine_used }} | Conf: {{ e.ocr_confidence }}">~ Low</span>
+              {% elif e.processing_status == 'OCR_FAILED' %}
+                <span class="pill" style="background:#fee2e2;color:#991b1b;" title="OCR could not read plate">✗ Failed</span>
+              {% else %}
+                <span class="pill" style="background:#e0e7ff;color:#3730a3;">? Pending</span>
+              {% endif %}
+            </td>
+            <td>
+              <form method="post" action="{% url 'edit_gate_entry' e.id %}" style="display:inline-flex; gap:4px; align-items:center;">
+                {% csrf_token %}
+                <input type="text" name="corrected_plate" value="{{ e.plate }}" style="width:115px; padding:4px 6px; font-size:0.8rem;">
+                <button type="submit" class="btn btn-primary btn-sm">Save</button>
+              </form>
+              <form method="post" action="{% url 'delete_gate_entry' e.id %}" style="display:inline;" onsubmit="return confirm('Delete entry #{{ e.id }}?');">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-danger btn-sm">&times;</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+{% else %}
+  <div class="card">
+    <div class="alert-box alert-info" style="margin-bottom:14px;">No gate entries match your filter yet.</div>
+    <a href="{% url 'process_video' %}" class="btn btn-primary">Go to Process Video &rarr;</a>
+  </div>
+{% endif %}
+{% endblock %}

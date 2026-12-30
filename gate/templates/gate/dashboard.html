@@ -1,0 +1,149 @@
+{% extends "gate/base.html" %}
+{% block title %}Dashboard — College Gate ALPR{% endblock %}
+{% block extra_head %}
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+{% endblock %}
+
+{% block content %}
+<h1>Dashboard</h1>
+<p class="subtitle">Live overview of gate activity, campus occupancy, and traffic trends.</p>
+
+{% if today_blacklist_alerts %}
+  <div class="alert-box alert-danger">
+    <strong>BLACKLIST ALERT TODAY:</strong>
+    {% for a in today_blacklist_alerts %}
+      <span class="plate-code" style="margin-left:6px;">{{ a.plate }}</span> ({{ a.owner_name }} at {{ a.time }}){% if not forloop.last %} &bull; {% endif %}
+    {% endfor %}
+  </div>
+{% endif %}
+
+<div class="kpi-grid">
+  <div class="kpi-card">
+    <div class="kpi-label">Total Entries</div>
+    <div class="kpi-value">{{ total_entries }}</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Currently Inside</div>
+    <div class="kpi-value">{{ inside_count }}</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Registered</div>
+    <div class="kpi-value">{{ registered_count }}</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Visitors</div>
+    <div class="kpi-value">{{ visitor_count }}</div>
+  </div>
+  <div class="kpi-card danger">
+    <div class="kpi-label">Blacklist Alerts</div>
+    <div class="kpi-value">{{ blacklist_count }}</div>
+  </div>
+</div>
+
+{% if total_entries > 0 %}
+  <div class="grid-3">
+    <div class="card">
+      <h2>Peak Hours Traffic</h2>
+      <canvas id="hoursChart" height="140"></canvas>
+    </div>
+    <div class="card">
+      <h2>Vehicle Types</h2>
+      <canvas id="vtypeChart" height="140"></canvas>
+    </div>
+    <div class="card">
+      <h2>Entry Categories</h2>
+      <canvas id="catChart" height="140"></canvas>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <h2>Currently Inside Campus ({{ inside_count }})</h2>
+      {% if inside_now %}
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Plate</th><th>Type</th><th>Owner</th><th>In Time</th></tr></thead>
+            <tbody>
+              {% for v in inside_now %}
+              <tr class="{% if v.category == 'Blacklisted' %}row-blacklisted{% endif %}">
+                <td><span class="plate-code">{{ v.plate }}</span></td>
+                <td>{{ v.vehicle_type }}</td>
+                <td>{{ v.owner_name }}</td>
+                <td>{{ v.time }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <div class="alert-box alert-info">No vehicles currently marked IN today.</div>
+      {% endif %}
+    </div>
+
+    <div class="card">
+      <h2>Recent Gate Activity</h2>
+      <div class="table-wrap" style="max-height:420px;overflow-y:auto;">
+        <table>
+          <thead style="position:sticky;top:0;z-index:1;"><tr><th>Time</th><th>Plate</th><th>Type</th><th>Dir</th><th>Owner</th><th>Stay</th></tr></thead>
+          <tbody>
+            {% for e in recent_entries %}
+            <tr class="{% if e.category == 'Blacklisted' %}row-blacklisted{% endif %}">
+              <td>{{ e.time }}</td>
+              <td><span class="plate-code">{{ e.plate }}</span></td>
+              <td>{{ e.vehicle_type }}</td>
+              <td>
+                {% if e.direction == 'IN' %}
+                  <span class="pill pill-ok">IN</span>
+                {% else %}
+                  <span class="pill pill-info">OUT</span>
+                {% endif %}
+              </td>
+              <td>{{ e.owner_name }}</td>
+              <td>{{ e.stay_duration }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+{% else %}
+  <div class="card">
+    <div class="alert-box alert-info" style="margin-bottom:14px;">
+      No entries logged yet. Upload a CCTV video in <strong>Process Video</strong> to start logging.
+    </div>
+    <a href="{% url 'process_video' %}" class="btn btn-primary">Go to Process Video &rarr;</a>
+  </div>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+{% if total_entries > 0 %}
+<script>
+  const cd = JSON.parse("{{ chart_data_json|escapejs }}");
+  new Chart(document.getElementById("hoursChart"), {
+    type: "bar",
+    data: {
+      labels: cd.hour_labels,
+      datasets: [{ label: "Entries", data: cd.hour_values, backgroundColor: "#0284c7", borderRadius: 6 }]
+    },
+    options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }
+  });
+  new Chart(document.getElementById("vtypeChart"), {
+    type: "doughnut",
+    data: {
+      labels: cd.vtype_labels,
+      datasets: [{ data: cd.vtype_values, backgroundColor: ["#0284c7", "#16a34a", "#f59e0b", "#10b981", "#8b5cf6", "#eab308", "#06b6d4", "#94a3b8"] }]
+    }
+  });
+  new Chart(document.getElementById("catChart"), {
+    type: "bar",
+    data: {
+      labels: cd.cat_labels,
+      datasets: [{ data: cd.cat_values, backgroundColor: ["#16a34a", "#f59e0b", "#dc2626"], borderRadius: 6 }]
+    },
+    options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }
+  });
+</script>
+{% endif %}
+{% endblock %}

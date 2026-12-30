@@ -1,0 +1,160 @@
+{% extends "gate/base.html" %}
+{% block title %}Owner Database — College Gate ALPR{% endblock %}
+
+{% block content %}
+<h1>Owner Database</h1>
+<p class="subtitle">Permanently stored in SQLite (<code>data/db.sqlite3</code>) &amp; synced to
+  <code>owner_lookup.csv</code>. Manage Registered &amp; Blacklisted vehicles.</p>
+
+<div class="card">
+  <h2>Add or Update Vehicle</h2>
+  <form method="post" action="{% url 'save_owner' %}" id="ownerForm">
+    {% csrf_token %}
+    <div class="form-grid">
+      <div class="form-group">
+        <label>Number Plate *</label>
+        <input type="text" name="plate" id="f_plate" placeholder="e.g. GJ01AB1234" required>
+      </div>
+      <div class="form-group">
+        <label>Owner Name / Note *</label>
+        <input type="text" name="owner_name" id="f_owner" placeholder="e.g. Full Name" required>
+      </div>
+      <div class="form-group">
+        <label>Status</label>
+        <select name="status" id="f_status">
+          <option value="Registered">Registered</option>
+          <option value="Blacklisted">Blacklisted</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Vehicle Type</label>
+        <select name="vehicle_type" id="f_vtype">
+          <option value="Car">Car</option>
+          <option value="EV-Car">EV-Car</option>
+          <option value="Bike">Bike</option>
+          <option value="EV-Bike">EV-Bike</option>
+          <option value="Scooter">Scooter</option>
+          <option value="Rikshaw">Rikshaw</option>
+          <option value="E-Rikshaw">E-Rikshaw</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Role</label>
+        <select name="role" id="f_role">
+          <option value="Faculty">Faculty</option>
+          <option value="Staff">Staff</option>
+          <option value="Student">Student</option>
+          <option value="Other">Other</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Department</label>
+        <input type="text" name="department" id="f_dept" placeholder="e.g. Computer Science">
+      </div>
+      <div class="form-group">
+        <label>Phone</label>
+        <input type="text" name="phone" id="f_phone" placeholder="e.g. 9876543210">
+      </div>
+    </div>
+    <button type="submit" class="btn btn-primary">Save Vehicle Permanently</button>
+    <button type="button" class="btn btn-secondary" onclick="document.getElementById('ownerForm').reset();">Clear
+      Form</button>
+  </form>
+</div>
+
+<div class="card">
+  <div
+    style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+    <h2>Stored Vehicles ({{ owners|length }})</h2>
+    <form method="get" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+      <select name="status" style="width:190px; height:38px; box-sizing:border-box; padding:6px 10px;">
+        <option value="All" {% if st_filter=="All" %}selected{% endif %}>All Status</option>
+        <option value="Registered" {% if st_filter=="Registered" %}selected{% endif %}>Registered</option>
+        <option value="Blacklisted" {% if st_filter=="Blacklisted" %}selected{% endif %}>Blacklisted</option>
+      </select>
+      <input type="text" name="q" value="{{ search }}" placeholder="Search plate or name"
+        style="width:190px; height:38px; box-sizing:border-box; padding:6px 10px;">
+      <button type="submit" class="btn btn-primary"
+        style="height:38px; box-sizing:border-box; white-space:nowrap;">Search</button>
+      <a href="?export=csv" class="btn btn-secondary"
+        style="height:38px; box-sizing:border-box; white-space:nowrap;">Export CSV</a>
+    </form>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Plate</th>
+          <th>Owner</th>
+          <th>Type</th>
+          <th>Role</th>
+          <th>Department</th>
+          <th>Phone</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for o in owners %}
+        <tr class="{% if o.status == 'Blacklisted' %}row-blacklisted{% endif %}">
+          <td><span class="plate-code">{{ o.plate }}</span></td>
+          <td>{{ o.owner_name }}</td>
+          <td>{{ o.vehicle_type }}</td>
+          <td>{{ o.role }}</td>
+          <td>{{ o.department|default:"-" }}</td>
+          <td>{{ o.phone|default:"-" }}</td>
+          <td>
+            {% if o.status == 'Blacklisted' %}
+            <span class="pill pill-danger">Blacklisted</span>
+            {% else %}
+            <span class="pill pill-ok">Registered</span>
+            {% endif %}
+          </td>
+          <td>
+            <button type="button" class="btn btn-secondary btn-sm"
+              onclick="fillEdit('{{ o.plate|escapejs }}','{{ o.owner_name|escapejs }}','{{ o.vehicle_type|escapejs }}','{{ o.role|escapejs }}','{{ o.department|escapejs }}','{{ o.phone|escapejs }}','{{ o.status|escapejs }}')">
+              Edit
+            </button>
+            <form method="post" action="{% url 'delete_owner' o.plate %}" style="display:inline;"
+              onsubmit="return confirm('Remove {{ o.plate }}?');">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="8" style="text-align:center; color:var(--muted);">No vehicles found.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Import CSV</h2>
+  <form method="post" action="{% url 'import_owners_csv' %}" enctype="multipart/form-data"
+    style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+    {% csrf_token %}
+    <input type="file" name="csv_file" accept=".csv" required>
+    <button type="submit" class="btn btn-primary" style="white-space:nowrap;">Import &amp; Merge CSV</button>
+  </form>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  function fillEdit(plate, owner, vtype, role, dept, phone, status) {
+    document.getElementById("f_plate").value = plate;
+    document.getElementById("f_owner").value = owner;
+    document.getElementById("f_vtype").value = vtype;
+    document.getElementById("f_role").value = role;
+    document.getElementById("f_dept").value = dept;
+    document.getElementById("f_phone").value = phone;
+    document.getElementById("f_status").value = status;
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+</script>
+{% endblock %}

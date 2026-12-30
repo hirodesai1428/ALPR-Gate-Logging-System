@@ -1,0 +1,405 @@
+{% extends "gate/base.html" %}
+{% block title %}Settings — College Gate ALPR{% endblock %}
+
+{% block content %}
+<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+  <div>
+    <h1>Settings</h1>
+    <p class="subtitle">Models in <code>models/</code> are auto-detected. Choose your OCR engine (Qwen2.5-VL or PaddleOCR) and manage DB backups.</p>
+  </div>
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="autodiscover">
+    <button type="submit" class="btn btn-secondary">Auto-Detect Models in models/</button>
+  </form>
+</div>
+
+<form method="post" enctype="multipart/form-data">
+  {% csrf_token %}
+  <input type="hidden" name="action" value="save">
+
+  <div class="card">
+    <h2>1. YOLO Plate Detection Models</h2>
+    <div class="form-grid">
+      <div class="form-group">
+        <label>Car Plate Model (.pt) — {% if car_exists %}<span style="color:var(--success);">Loaded</span>{% else %}<span style="color:var(--danger);">Not Found</span>{% endif %}</label>
+        <input type="text" name="car_model_path" value="{{ cfg.car_model_path }}" placeholder="/path/to/yolo11n_license_plate_best.pt">
+        <input type="file" name="car_model_file" accept=".pt" style="margin-top:6px;">
+      </div>
+      <div class="form-group">
+        <label>Bike Plate Model (.pt) — {% if bike_exists %}<span style="color:var(--success);">Loaded</span>{% else %}<span style="color:var(--muted);">Optional</span>{% endif %}</label>
+        <input type="text" name="bike_model_path" value="{{ cfg.bike_model_path }}" placeholder="/path/to/best.pt">
+        <input type="file" name="bike_model_file" accept=".pt" style="margin-top:6px;">
+      </div>
+    </div>
+
+    <div class="form-group" style="max-width:420px; margin-top:8px;">
+      <label>Bike Plate Class ID</label>
+      {% if bike_classes %}
+        <select name="bike_plate_class">
+          <option value="-1" {% if cfg.bike_plate_class == -1 %}selected{% endif %}>Auto-detect ('plate' class / all)</option>
+          {% for idx, name in bike_classes %}
+            <option value="{{ idx }}" {% if cfg.bike_plate_class == idx %}selected{% endif %}>{{ idx }}: {{ name }}</option>
+          {% endfor %}
+        </select>
+      {% else %}
+        <input type="number" name="bike_plate_class" value="{{ cfg.bike_plate_class }}">
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2. OCR Engine (Qwen2.5-VL vs. PaddleOCR)</h2>
+    <div class="form-grid">
+      <div class="form-group">
+        <label>Select OCR Backend</label>
+        <select name="ocr_engine">
+          {% for val, label in ocr_choices %}
+            <option value="{{ val }}" {% if cfg.ocr_engine == val %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Qwen2.5-VL HuggingFace Model ID</label>
+        <input type="text" name="qwen_model_id" value="{{ cfg.qwen_model_id }}">
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>3. Post-Processing &amp; System Status</h2>
+    <div class="grid-2">
+      <div class="form-grid">
+        <div class="form-group">
+          <label>Clustering Window (sec)</label>
+          <input type="number" name="window_sec" value="{{ cfg.window_sec }}">
+        </div>
+        <div class="form-group">
+          <label>Fuzzy Match Threshold (0.70–1.00)</label>
+          <input type="number" step="0.01" min="0.70" max="1.00" name="fuzzy_threshold" value="{{ cfg.fuzzy_threshold }}">
+        </div>
+        <div class="form-group">
+          <label>Crop Padding (px)</label>
+          <input type="number" name="padding" value="{{ cfg.padding }}">
+        </div>
+        <div class="form-group">
+          <label>Default Confidence</label>
+          <input type="number" step="0.05" min="0.05" max="0.95" name="confidence" value="{{ cfg.confidence }}">
+        </div>
+      </div>
+
+      <div style="background:#f8fafc; border:1px solid var(--border); border-radius:10px; padding:14px;">
+        <div style="font-weight:700; margin-bottom:8px;">Environment Status</div>
+        <p style="font-size:0.88rem; margin-bottom:4px;">CUDA GPU Available: <strong>{{ cuda_available }}</strong></p>
+        <p style="font-size:0.88rem; margin-bottom:4px;">PyTorch: <strong>{{ torch_version }}</strong></p>
+        <p style="font-size:0.88rem; margin-bottom:4px;">PaddleOCR: <strong>{% if paddle_installed %}Installed{% else %}Not installed{% endif %}</strong></p>
+        <p style="font-size:0.88rem; margin-bottom:4px;">FFmpeg (H.264 Video): <strong>{% if ffmpeg_available %}Available{% else %}Not found (fallback mp4v){% endif %}</strong></p>
+        <p style="font-size:0.88rem;">Database: <code>data/db.sqlite3</code></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Zone & Gate Line ──────────────────────────────────────────────── -->
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+      <div>
+        <h2 style="margin-bottom:4px;">4. Zone &amp; Gate Line Configuration (Multi-Camera)</h2>
+        <p style="font-size:0.85rem; color:var(--muted); margin:0;">
+          Manage saved camera profiles with visual Frame 1 Parking Zones &amp; Gate Lines, plus global buffer &amp; prompt settings.
+        </p>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" id="addCameraBtn">+ Add New Camera</button>
+    </div>
+
+    <!-- Ask on upload toggle + preserved Cooldown / Buffer inputs -->
+    <div class="form-grid" style="margin-bottom:18px; padding-bottom:16px; border-bottom:1px solid var(--border);">
+      <div class="form-group" style="justify-content:center;">
+        <label style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; font-size:0.9rem;">
+          <input type="checkbox" name="ask_zone_on_upload" value="1" {% if cfg.ask_zone_on_upload %}checked{% endif %} style="width:17px; height:17px;">
+          Ask to draw parking zone on video upload
+        </label>
+        <p style="font-size:0.78rem; color:var(--muted); margin-top:4px;">
+          When enabled and no camera profile is chosen on /process/, prompts with Frame 1 before starting.
+        </p>
+      </div>
+
+      <div class="form-group">
+        <label>Gate Line Cooldown (seconds)
+          <span style="font-weight:400; color:var(--muted); font-size:0.82rem;">— per-vehicle</span>
+        </label>
+        <input type="number" min="3" max="120" name="gate_line_cooldown_sec" value="{{ cfg.gate_line_cooldown_sec }}">
+      </div>
+
+      <div class="form-group">
+        <label>Max Plate Crop Buffer (per vehicle event)
+          <span style="font-weight:400; color:var(--muted); font-size:0.82rem;">— hard cap</span>
+        </label>
+        <input type="number" min="4" max="40" name="max_crops_buffer" value="{{ cfg.max_crops_buffer }}">
+      </div>
+    </div>
+
+    <!-- Saved Camera Profiles Grid -->
+    <h3 style="font-size:0.98rem; font-weight:700; margin-bottom:12px;">Saved Camera Profiles ({{ cameras|length }})</h3>
+    {% if cameras %}
+      <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:14px;">
+        {% for cam in cameras %}
+          <div style="border:1px solid var(--border); border-radius:12px; padding:12px; background:#f8fafc; display:flex; flex-direction:column; gap:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <strong style="font-size:0.95rem;">{{ cam.name }}</strong>
+              <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                {% if cam.has_parking %}<span class="pill pill-warn" style="font-size:0.72rem;">Parking ROI</span>{% endif %}
+                {% if cam.has_gate_line %}<span class="pill pill-info" style="font-size:0.72rem;">Gate Line</span>{% endif %}
+              </div>
+            </div>
+
+            <div style="position:relative; width:100%; aspect-ratio:16/9; background:#0f172a; border-radius:8px; overflow:hidden; border:1px solid #cbd5e1;">
+              <canvas class="cam-thumb-canvas"
+                data-preview="{{ cam.preview_url }}"
+                data-poly="{{ cam.parking_polygon_json|escape }}"
+                data-line="{{ cam.gate_line_json|escape }}"
+                width="320" height="180"
+                style="width:100%; height:100%; display:block;"></canvas>
+            </div>
+
+            <div style="display:flex; gap:8px; justify-content:flex-end;">
+              <button type="button" class="btn btn-secondary btn-sm edit-cam-btn"
+                data-id="{{ cam.id }}"
+                data-name="{{ cam.name|escape }}"
+                data-preview="{{ cam.preview_url }}"
+                data-poly="{{ cam.parking_polygon_json|escape }}"
+                data-line="{{ cam.gate_line_json|escape }}">
+                Edit Zones
+              </button>
+              <button type="button" class="btn btn-danger btn-sm delete-cam-btn"
+                data-delete-url="{% url 'delete_camera_profile' cam.id %}"
+                data-name="{{ cam.name|escape }}">
+                Delete
+              </button>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="alert-box alert-info" style="margin-bottom:0;">
+        No camera profiles saved yet. Click <strong>+ Add New Camera</strong> or draw a zone during video upload.
+      </div>
+    {% endif %}
+  </div>
+
+  <div style="display:flex; gap:12px; margin-bottom:24px;">
+    <button type="submit" class="btn btn-primary">Save Settings</button>
+  </div>
+</form>
+
+<!-- Permanent DB Backup / Restore for Kaggle Sessions -->
+<div class="card">
+  <h2>5. Database Backup &amp; Restore (Keep Data Permanent on Kaggle)</h2>
+  <p style="font-size:0.88rem; color:var(--muted); margin-bottom:14px;">
+    Download your <code>db.sqlite3</code> before ending a Kaggle session and restore it anytime so your newly registered vehicles and gate logs are never lost.
+  </p>
+  <div style="display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
+    <a href="{% url 'download_db_backup' %}" class="btn btn-secondary">Download Database Backup (.sqlite3)</a>
+    <form method="post" action="{% url 'restore_db_backup' %}" enctype="multipart/form-data" style="display:inline-flex; gap:8px; align-items:center;">
+      {% csrf_token %}
+      <input type="file" name="db_file" accept=".sqlite3,.db" required style="width:auto;">
+      <button type="submit" class="btn btn-primary" style="white-space:nowrap;">Restore Backup</button>
+    </form>
+  </div>
+</div>
+
+<!-- Hidden Delete Camera Form (avoids nested form inside Settings form) -->
+<form id="deleteCamForm" method="post" style="display:none;">
+  {% csrf_token %}
+</form>
+
+<!-- Add New Camera Sample Upload Modal -->
+<div id="addCameraModal" style="display:none; position:fixed; inset:0; z-index:9998; background:rgba(15,23,42,0.65); align-items:center; justify-content:center; padding:18px;">
+  <div style="background:#fff; border-radius:14px; max-width:480px; width:100%; padding:20px 22px; box-shadow:0 20px 50px rgba(0,0,0,0.3);">
+    <h2 style="margin-bottom:6px;">Add New Camera Profile</h2>
+    <p style="font-size:0.86rem; color:var(--muted); margin-bottom:14px;">
+      Upload a sample CCTV video or frame image. Frame 1 will be extracted so you can draw the Parking Zone &amp; Gate Line.
+    </p>
+    <div class="form-group">
+      <label for="newCamNameInput">Camera Name *</label>
+      <input type="text" id="newCamNameInput" placeholder="e.g. Gate 03 - Main">
+    </div>
+    <div class="form-group">
+      <label for="newCamSampleFile">Sample Video or Frame Image *</label>
+      <input type="file" id="newCamSampleFile" accept=".mp4,.avi,.mov,.mkv,.jpg,.jpeg,.png">
+    </div>
+    <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:16px;">
+      <button type="button" class="btn btn-secondary btn-sm" id="cancelAddCamBtn">Cancel</button>
+      <button type="button" class="btn btn-primary btn-sm" id="extractCamFrameBtn">Extract Frame 1 &amp; Draw</button>
+    </div>
+  </div>
+</div>
+
+{% include "gate/_zone_drawer_modal.html" %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function() {
+  const csrfToken = document.querySelector("[name=csrfmiddlewaretoken]").value;
+
+  // Render camera thumbnail overlays (Parking Polygon = amber, Gate Line = cyan)
+  document.querySelectorAll(".cam-thumb-canvas").forEach(cvs => {
+    const ctx = cvs.getContext("2d");
+    const previewUrl = cvs.dataset.preview || "";
+    let poly = [], line = [];
+    try { poly = JSON.parse(cvs.dataset.poly || "[]"); } catch(e) {}
+    try { line = JSON.parse(cvs.dataset.line || "[]"); } catch(e) {}
+
+    function renderOverlay(img) {
+      const W = cvs.width, H = cvs.height;
+      ctx.clearRect(0, 0, W, H);
+      if (img) {
+        ctx.drawImage(img, 0, 0, W, H);
+      } else {
+        ctx.fillStyle = "#1e293b";
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "11px sans-serif";
+        ctx.fillText("No Preview Image", 12, 22);
+      }
+      if (Array.isArray(poly) && poly.length >= 3) {
+        ctx.beginPath();
+        poly.forEach((p, i) => i === 0 ? ctx.moveTo(p[0] * W, p[1] * H) : ctx.lineTo(p[0] * W, p[1] * H));
+        ctx.closePath();
+        ctx.fillStyle = "rgba(245, 158, 11, 0.30)";
+        ctx.fill();
+        ctx.strokeStyle = "#f59e0b";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      if (Array.isArray(line) && line.length === 2) {
+        ctx.beginPath();
+        ctx.moveTo(line[0][0] * W, line[0][1] * H);
+        ctx.lineTo(line[1][0] * W, line[1][1] * H);
+        ctx.strokeStyle = "#06b6d4";
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+    }
+
+    if (previewUrl) {
+      const img = new Image();
+      img.onload = () => renderOverlay(img);
+      img.onerror = () => renderOverlay(null);
+      img.src = previewUrl;
+    } else {
+      renderOverlay(null);
+    }
+  });
+
+  async function saveCameraToServer(payload) {
+    const res = await fetch("{% url 'save_camera_profile' %}", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      alert(data.error || "Failed to save camera profile.");
+      return;
+    }
+    window.location.reload();
+  }
+
+  // Edit Zones on existing camera
+  document.querySelectorAll(".edit-cam-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      let poly = [], line = [];
+      try { poly = JSON.parse(btn.dataset.poly || "[]"); } catch(e) {}
+      try { line = JSON.parse(btn.dataset.line || "[]"); } catch(e) {}
+      window.openZoneDrawer({
+        title: "Edit Zones — " + btn.dataset.name,
+        saveLabel: "Save Camera Profile",
+        requireName: true,
+        cameraName: btn.dataset.name,
+        frameUrl: btn.dataset.preview || "",
+        parkingPolygon: poly,
+        gateLine: line,
+        onSave: (drawn) => {
+          saveCameraToServer({
+            camera_id: Number(btn.dataset.id),
+            name: drawn.camera_name,
+            parking_polygon: drawn.parking_polygon || [],
+            gate_line: drawn.gate_line || [],
+          });
+        },
+      });
+    });
+  });
+
+  // Delete camera
+  document.querySelectorAll(".delete-cam-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (!confirm("Delete camera profile '" + btn.dataset.name + "'?")) return;
+      const form = document.getElementById("deleteCamForm");
+      form.action = btn.dataset.deleteUrl;
+      form.submit();
+    });
+  });
+
+  // Add New Camera flow
+  const addModal = document.getElementById("addCameraModal");
+  document.getElementById("addCameraBtn").addEventListener("click", () => {
+    document.getElementById("newCamNameInput").value = "";
+    document.getElementById("newCamSampleFile").value = "";
+    addModal.style.display = "flex";
+  });
+  document.getElementById("cancelAddCamBtn").addEventListener("click", () => {
+    addModal.style.display = "none";
+  });
+
+  document.getElementById("extractCamFrameBtn").addEventListener("click", async () => {
+    const camName = document.getElementById("newCamNameInput").value.trim();
+    const fileInp = document.getElementById("newCamSampleFile");
+    const file = fileInp.files && fileInp.files[0];
+    if (!camName) { alert("Please enter a Camera Name."); return; }
+    if (!file) { alert("Please select a sample video or image."); return; }
+
+    const btn = document.getElementById("extractCamFrameBtn");
+    btn.disabled = true;
+    btn.textContent = "Extracting Frame 1…";
+    try {
+      const fd = new FormData();
+      fd.append("sample_file", file);
+      const res = await fetch("{% url 'extract_camera_frame' %}", {
+        method: "POST",
+        headers: { "X-CSRFToken": csrfToken },
+        body: fd,
+      });
+      const data = await res.json();
+      btn.disabled = false;
+      btn.textContent = "Extract Frame 1 & Draw";
+      if (!res.ok) { alert(data.error || "Extraction failed."); return; }
+
+      addModal.style.display = "none";
+      window.openZoneDrawer({
+        title: "Draw Zones — " + camName,
+        saveLabel: "Save Camera Profile",
+        requireName: true,
+        cameraName: camName,
+        frameUrl: data.preview_url,
+        parkingPolygon: [],
+        gateLine: [],
+        onSave: (drawn) => {
+          saveCameraToServer({
+            name: drawn.camera_name,
+            preview_rel: data.preview_rel,
+            parking_polygon: drawn.parking_polygon || [],
+            gate_line: drawn.gate_line || [],
+          });
+        },
+      });
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = "Extract Frame 1 & Draw";
+      alert("Error: " + err);
+    }
+  });
+})();
+</script>
+{% endblock %}
